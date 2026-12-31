@@ -85,17 +85,36 @@ if [[ `uname` == "Darwin" ]] ; then
 	export HOMEBREW_NO_AUTO_UPDATE=1
 
 	# pyenv (https://github.com/yyuu/pyenv) stuff
-	if which pyenv > /dev/null; then eval "$(pyenv init -)" ; pyenv virtualenvwrapper ; fi
+	# --no-rehash: run `pyenv rehash` manually after installing a Python version
+	# or a package that adds an entry point. virtualenvwrapper is lazy-loaded:
+	# stubs until the first mkvirtualenv/workon call (the pyenv-virtualenvwrapper
+	# plugin re-ran its init hooks on every shell, ~140 ms).
+	if which pyenv > /dev/null; then
+		eval "$(pyenv init --no-rehash -)"
+		vv_bin="$(pyenv prefix 2>/dev/null)/bin"
+		export VIRTUALENVWRAPPER_PYTHON="$vv_bin/python"
+		export VIRTUALENVWRAPPER_VIRTUALENV="$vv_bin/virtualenv"
+		export VIRTUALENVWRAPPER_VIRTUALENV_CLONE="$vv_bin/virtualenv-clone"
+		export VIRTUALENVWRAPPER_SCRIPT="$vv_bin/virtualenvwrapper.sh"
+		[[ -f "$vv_bin/virtualenvwrapper_lazy.sh" ]] && source "$vv_bin/virtualenvwrapper_lazy.sh"
+	fi
 
 	# fzf / ag
 	export FZF_DEFAULT_COMMAND='rg --files --vimgrep'
 
 	# sops
 	export SOPS_AGE_KEY_FILE=$HOME/.config/sops/age/keys.txt
-	source <(sops completion zsh)
 
-	# argocd
-	source <(argocd completion zsh)
+	# completions cached to files instead of `source <(cmd completion zsh)`,
+	# which execs the binary on every shell. Generated on first shell; after
+	# upgrading a tool, refresh with: rm ~/.cache/zsh/*-completion.zsh
+	zsh_comp_cache=~/.cache/zsh
+	[[ -d $zsh_comp_cache ]] || mkdir -p $zsh_comp_cache
+	for tool in sops argocd ; do
+		comp=$zsh_comp_cache/$tool-completion.zsh
+		[[ -f $comp ]] || $tool completion zsh > $comp
+		[[ -f $comp ]] && source $comp
+	done
 fi
 
 alias scp="noglob scp"
