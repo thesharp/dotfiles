@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# ttoast — toast a message in a tmux floating pane, top-right, auto-dismiss.
+#
+# Usage:   ttoast "message"
+#          ttoast -d 5 "message"        # custom duration (seconds)
+#          ttoast -t ok "message"       # type: ok|err|warn|info (default info)
+#
+# Non-modal: the pane is created with -d (focus stays where it is), and the
+# pane closes when its command exits, which dismisses the toast.
+# Stacking: a toast arriving while others are up lands in the next slot
+# below; the oldest is retired once maxstack is exceeded.
+# Look: rounded box drawn in-content (pi code-block style), onedarkpro
+# "onedark" palette, truecolor, colored type icon.
+
+# No `set -u`: macOS ships bash 3.2, where empty-array expansion under -u
+# errors out.
+duration=3
+type=info
+while [[ ${1:-} == -d || ${1:-} == -t ]]; do
+  case ${1:-} in
+    -d) duration=${2:-3}; shift 2 ;;
+    -t) type=${2:-info}; shift 2 ;;
+  esac
+done
+msg=$*
+[[ -n $msg ]] || { echo "usage: ttoast [-d seconds] [-t ok|err|warn|info] message" >&2; exit 2; }
+
+width=44
+height=4   # floating panes render the last height-1 output lines plus one
+          # trailing empty line; the blank absorbs the first so the 3-line
+          # box renders intact (the trailing row is tmux 3.8's structure,
+          # it paints its background over whatever sits behind the toast)
+margin=2
+ww=$(tmux display-message -p '#{window_width}')
+X=$((ww - width - margin))
+
+# Stack: live toast panes of the target window, tracked in @ttoast; dead ids
+# are pruned here so the list never grows unbounded. Toasts land in the
+# window the attached client is viewing (list-clients resolves per-client;
+# pane_active would only give the active pane of every window, and the
+# first one in list order is not necessarily the one on screen).
+maxstack=4
+act=$(tmux list-clients -F '#{window_id}' 2>/dev/null | head -n1)
+[[ -n $act ]] || act=$(tmux display-message -p '#{window_id}')
+live=()   # live entries as "pane_id:top"
+raw=$(tmux show-options -w -t "$act" @ttoast 2>/dev/null |
+  sed -e 's/^@ttoast[[:space:]]*//' -e 's/^"//' -e 's/"$//')
+for pair in $raw; do
+  tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qx -- "${pair%%:*}" && live+=("$pair")
+done
+while (( ${#live[@]} >= maxstack )); do
+  tmux kill-pane -t "${live[0]%%:*}" 2>/dev/null
+  live=("${live[@]:1}")
+done
+# First slot not occupied by a live toast. Slots step by the visible box
+# height (pane height minus its trailing spare row), so stacked boxes sit
+# directly against each other.
+Y=$margin
+for i in $(seq 0 $((maxstack - 1))); do
+  cand=$((margin + i * (height - 1)))
+  occupied=0
+  for pair in "${live[@]}"; do
+    [[ ${pair##*:} == "$cand" ]] && occupied=1
+  done
+  (( occupied )) || { Y=$cand; break; }
+done
+(( X < 0 )) && X=0
+
+# One line, truncated to fit the box.
+msg=${msg//$'\n'/ }
+max=$((width - 6))
+[[ ${#msg} -gt $max ]] && msg="${msg:0:$max}…"
+
+# onedarkpro "onedark" palette (truecolor). No panel fill: the box floats
+# on the terminal's own background, pi-code-block style.
+blue=$'\033[38;2;97;175;239m'    # #61afef border
+fg=$'\033[38;2;171;178;191m'     # #abb2bf text
+off=$'\033[0m'
+
+# Type icon, colored per type (onedark palette).
+case $type in
+  ok)   icon='✓'; icol=$'\033[38;2;152;195;121m' ;;  # #98c379 green
+  err)  icon='✗'; icol=$'\033[38;2;224;108;117m' ;;  # #e06c75 red
+  warn) icon='!'; icol=$'\033[38;2;229;192;123m' ;;  # #e5c07b yellow
+  *)    icon='●'; icol=$blue ;;                      # info
+esac
+
+dashes=$(printf '─%.0s' $(seq 1 $((width - 2))))
+inner=$((width - 6))
+pad=""
+(( inner > ${#msg} )) && pad=$(printf ' %.0s' $(seq 1 $((inner - ${#msg}))))
+
+# The message travels via a temp file: tmux 3.8's new-pane mangles both -e
+# env values (silently dropped when -x/-y are present) and inline quoting.
+msgfile=$(mktemp "${TMPDIR:-/tmp}/ttoast.XXXXXX")
+{
+  echo
+  printf '%s╭%s╮%s\n' "$blue" "$dashes" "$off"
+  printf '%s│ %s%s %s%s%s %s│%s\n' "$blue" "$icol" "$icon" "$fg" "$msg" "$pad" "$blue" "$off"
+  printf '%s╰%s╯%s\n' "$blue" "$dashes" "$off"
+} > "$msgfile"
+
+paneid=$(tmux new-pane -dP -F '#{pane_id}' \
+  -t "$act" \
+  -d -x "$width" -y "$height" -X "$X" -Y "$Y" \
+  -B none -T '' \
+  "cat '$msgfile'; rm -f '$msgfile'; sleep 0.5; for c in \$(tmux list-clients -F '#{client_name}' 2>/dev/null); do tmux refresh-client -t \"\$c\"; done; sleep $((duration > 1 ? duration - 1 : 0))")
+vals="${live[*]}"
+[[ -n $vals ]] && vals="$vals "
+tmux set-option -w -t "$act" @ttoast "$vals$paneid:$Y"
+
+# A floating pane created while the client is switching windows can miss its
+# paint until the next input event (symptom: empty black rectangle until a
+# prefix press forces a redraw). Nudge every attached client now; the pane
+# command re-nudges half a second later.
+for c in $(tmux list-clients -F '#{client_name}' 2>/dev/null); do
+  tmux refresh-client -t "$c" 2>/dev/null
+done
+

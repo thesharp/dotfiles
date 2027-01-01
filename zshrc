@@ -189,3 +189,40 @@ envoy-logs() {
         end
     '
 }
+# ttoast: toast commands that finish in a window you are not looking at,
+# once they have run at least 5 seconds. Message: command, window, elapsed
+# time (same formatting as the prompt), plus rc on failure. Inside tmux only.
+_ttoast_cmd=""
+_ttoast_t0=""
+_ttoast_preexec() {
+  _ttoast_cmd=${1%% *}
+  _ttoast_t0=$(print -P %D{%s%3.})
+}
+_ttoast_precmd() {
+  local rc=$? cmd=$_ttoast_cmd
+  [[ -z $cmd || -z $TMUX_PANE ]] && return 0
+  [[ -x $HOME/dotfiles/bin/ttoast ]] || return 0
+  local where active wname
+  where=$(tmux display-message -p -t "$TMUX_PANE" \
+    '#{window_active} #{window_name}' 2>/dev/null)
+  active=${where%% *}
+  wname=${where#* }
+  [[ $active == 1 ]] && return 0   # you are already looking at that window
+  local now d_ms d_s s m h dur
+  now=$(($(print -P %D{%s%6.}) / 1000))
+  d_ms=$(($now - _ttoast_t0))
+  d_s=$((d_ms / 1000))
+  (( d_s < 5 )) && return 0        # too fast to be worth a toast
+  s=$((d_s % 60))
+  m=$(((d_s / 60) % 60))
+  h=$((d_s / 3600))
+  if   (( h > 0 )); then dur=${h}h${m}m
+  elif (( m > 0 )); then dur=${m}m${s}s
+  else dur=${s}s
+  fi
+  local type=ok msg="$cmd · $wname · $dur"
+  (( rc != 0 )) && { type=err; msg="$cmd · rc=$rc · $wname · $dur"; }
+  "$HOME/dotfiles/bin/ttoast" -t "$type" "$msg"
+}
+add-zsh-hook preexec _ttoast_preexec
+add-zsh-hook precmd _ttoast_precmd
