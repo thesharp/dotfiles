@@ -226,3 +226,10 @@ _ttoast_precmd() {
 }
 add-zsh-hook preexec _ttoast_preexec
 add-zsh-hook precmd _ttoast_precmd
+
+ddl-claude() {
+  case ${1:-} in
+    shell|stop|rebuild|update|backup|restore|secret|setup) command ddl-claude "$@" ;;
+    *) tmux-agents run claude ddl-claude "$@" ;;
+  esac
+}
